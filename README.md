@@ -4,8 +4,9 @@ A mirror / kaleidoscope video filter for [OBS Studio](https://obsproject.com/), 
 single Lua script. No compiler, no build step, no native plugin to install — drop in one file
 and it appears in the Filters list on any source.
 
-Horizontal, vertical and quad folds with a mirror line you can move and rotate freely, plus a
-radial kaleidoscope mode.
+Horizontal, vertical and quad folds with a mirror line you can move and rotate freely, radial and
+triangle kaleidoscopes, mirror tiles and a tunnel fold — with built-in spin and drift, so it moves
+on its own without keyframing anything.
 
 ## Install
 
@@ -22,13 +23,65 @@ the filter type on every launch.
 
 ## Controls
 
+The panel only shows the controls the current mode uses.
+
+### Fold
+
 | Control | Description |
 | --- | --- |
-| **Mode** | `Left to right` / `Right to left` fold across a vertical seam, `Top to bottom` / `Bottom to top` across a horizontal seam, `Quad` folds both axes at once, `Kaleidoscope` is a radial fold. |
-| **Mirror X / Y** | Position of the fold line, as a percentage of the frame. Default 50 / 50. |
-| **Angle** | Tilts the mirror line while the image stays upright. In `Kaleidoscope` mode it spins the pattern instead. |
-| **Segments** | Wedge count for `Kaleidoscope`, 2–32. Ignored by the other modes. |
-| **Outside frame** | What happens when an off-centre fold samples past the edge of the source. `Reflect` (default) folds the coordinate back in, so the frame can never go blank. `Stretch edge pixels` smears the edge outward. `Transparent` blanks those pixels. |
+| **Mode** | `Left to right` / `Right to left` fold across a vertical seam, `Top to bottom` / `Bottom to top` across a horizontal seam, `Quad` folds both axes at once. `Kaleidoscope` is a radial fold around the mirror point. `Mirror tile` repeats the whole frame in a grid, every other copy reflected. `Triangle kaleidoscope` is the classic three-mirror tube: a triangle of the source reflected across the entire frame. `Tunnel` folds the radius back at every ring, giving concentric reflections. |
+| **Mirror X / Y** | Position of the fold line (or centre), as a percentage of the frame. Default 50 / 50. |
+| **Angle** | Tilts the mirror line while the image stays upright. In the radial, tile, triangle and tunnel modes it rotates the whole pattern. |
+| **Segments** | Wedge count for `Kaleidoscope`, 2–32. |
+| **Wedges** | `Kaleidoscope` only. `Mirrored` reflects inside each wedge (snowflake); `Rotated` repeats the wedge without reflecting it (pinwheel). |
+| **Tiles** | Copies across the frame height for `Mirror tile`; for `Triangle kaleidoscope`, triangle size as 1 / tiles of the frame height. |
+| **Ring radius** | Ring spacing for `Tunnel`, as a percentage of the frame height. |
+| **Seam softness** | Rounds the crease at each mirror line so the fold blends instead of forming a hard V. 0 is the original hard fold. Doesn't apply to `Rotated` wedges, whose seams are cuts rather than folds, or to the outer edges in `Triangle kaleidoscope`. |
+
+### Source
+
+These move what is sampled without moving the fold, so the same pattern shows a different part
+of the picture.
+
+| Control | Description |
+| --- | --- |
+| **Source zoom** | Magnifies (above 100%) or shrinks the source inside the fold. |
+| **Source rotation** | Rotates the source inside the fold. In `Kaleidoscope` mode this is the counterpart to `Angle`: `Angle` turns the finished pattern, `Source rotation` changes what is in each wedge. |
+| **Source offset X / Y** | Pans across the source. |
+
+### Recursion
+
+| Control | Description |
+| --- | --- |
+| **Recursion depth** | 1 is off. Each extra level mirrors both axes, twists, and expands the picture away from a fixed point before the mode's own fold — a kaleidoscopic IFS. 3–5 is usually plenty. |
+| **Recursion scale** | Expansion per level. Above 1 multiplies detail; below 1 collapses toward the middle. |
+| **Recursion twist** | Rotation per level, in degrees. |
+
+### Motion
+
+Motion runs in the filter, not in the settings: the sliders stay where you put them and nothing
+is written to the scene collection while it animates.
+
+| Control | Description |
+| --- | --- |
+| **Spin** | Adds to `Angle` continuously, in degrees per second. Negative spins the other way. |
+| **Source spin** | Adds to `Source rotation` continuously. Spin and Source spin together give two independent motions. |
+| **Pivot drift** | Moves the mirror point along a slow Lissajous path (Y runs at 1.5× the X rate), as a percentage of the frame. |
+| **Drift rate** | Drift speed in cycles per second. |
+| **Reset motion** | Snaps spin and drift back to their start. |
+
+To sync motion to tempo, drive these settings from outside — e.g. the
+[Move](https://obsproject.com/forum/resources/move.913/) plugin's *Move Value* filter or
+obs-websocket — rather than through a hotkey. OBS script hotkeys are per script, not per filter,
+so they can't tell two Mirror filters apart.
+
+### Seams and edges
+
+| Control | Description |
+| --- | --- |
+| **Seam line** | Draws the mirror lines on top, 0–20 px. 0 is off. |
+| **Seam line colour** | Colour and opacity of the seam line. |
+| **Outside frame** | What happens when a fold samples past the edge of the source. `Reflect` (default) folds the coordinate back in, so the frame can never go blank. `Stretch edge pixels` smears the edge outward. `Transparent` blanks those pixels. |
 
 ## How it works
 
@@ -40,12 +93,23 @@ For each output pixel:
 1. Move into aspect-corrected space centred on the mirror line, so a 45° line is genuinely 45°
    on a 16:9 frame rather than skewed.
 2. Rotate by `-angle` so the mirror line lands on the vertical axis.
-3. Fold: reflect the coordinate across the axis (or, in kaleidoscope mode, wrap the polar angle
-   into a single wedge and mirror within it).
-4. Rotate back by `+angle` and undo the aspect correction, so the picture stays upright and only
-   the mirror line is tilted. Kaleidoscope mode skips this step — its vector is rebuilt from
-   polar coordinates, which is why `Angle` becomes a rotation control there.
-5. Resolve the coordinate against the **Outside frame** setting, then sample the source.
+3. Recursion, if `depth` > 1: repeatedly mirror both axes, twist and expand.
+4. Fold. The half-frame modes reflect one or both axes. `Kaleidoscope` wraps the polar angle into
+   one wedge (and mirrors within it unless set to `Rotated`). `Mirror tile` runs both axes
+   through a triangle wave, which is a fold repeated forever. `Triangle kaleidoscope` snaps to the
+   nearest hexagon of six triangles in a hexagonal lattice, then folds those six onto one.
+   `Tunnel` runs the radius through the same triangle wave. Every fold is built on one rounded
+   `abs()`, which is how `Seam softness` applies everywhere.
+5. Rotate back by `+angle` in the half-frame modes so the picture stays upright and only the
+   mirror line is tilted. The other modes skip this — their vector is rebuilt from polar or
+   lattice coordinates, which is why `Angle` becomes a rotation control there.
+6. Apply the source transform: rotate, zoom, offset.
+7. Resolve the coordinate against the **Outside frame** setting, then sample the source.
+8. If `Seam line` is on, blend in the line using the distance to the nearest seam that each fold
+   computed in step 4.
+
+`Spin`, `Source spin` and `Pivot drift` are integrated in `info.video_tick` and added to the
+uniforms in `info.video_render`.
 
 The filter uses `OBS_NO_DIRECT_RENDERING`. This is required rather than incidental: the shader
 reads texels far away from the one it is writing, so the source has to be flattened to a texture
@@ -68,18 +132,21 @@ is always the canvas.
 Every control maps to one shader uniform. To add a parameter:
 
 1. Add a `uniform` to the shader string.
-2. Grab it with `gs_effect_get_param_by_name` in `info.create`.
+2. Add its name to the `PARAMS` table. `info.create` fetches a handle for every name there and
+   refuses to render if any is missing.
 3. Set it with `gs_effect_set_float` / `gs_effect_set_int` in `info.video_render`.
 4. Add the matching `obs_properties_add_*` in `info.get_properties`, a default in
-   `info.get_defaults`, and a read in `info.update`.
+   `info.get_defaults`, and a read in `info.update`. If it only matters in some modes, add it to
+   `refresh_visibility`.
 
-Since the modes are pure UV math, other folds are cheap to add — a triangular fold, a
-repeating tile, or driving `angle` from a timer for a slowly rotating kaleidoscope.
+New modes are another `else if (mode == N)` branch in the shader: transform `p`, set `d` to the
+distance to the nearest seam so the seam line works, and append the mode to the list in
+`info.get_properties`. Keep existing mode numbers fixed — they are saved in scene collections.
 
-If you add a uniform, add its handle to the validation check in `info.create` too. A nil
-parameter handle throws partway through `video_render`, between `process_filter_begin` and
-`process_filter_end`, which leaves the render target untouched and emits a transparent frame —
-a confusing failure that looks like a black screen rather than an error.
+The missing-handle check matters: a nil parameter handle throws partway through `video_render`,
+between `process_filter_begin` and `process_filter_end`, which leaves the render target untouched
+and emits a transparent frame — a confusing failure that looks like a black screen rather than an
+error.
 
 ## Troubleshooting
 
