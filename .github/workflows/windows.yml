@@ -1,0 +1,65 @@
+name: windows
+
+# Compiles the filter's shader in real OBS on Windows (libobs-d3d11, the D3D11 compiler OBS uses there)
+# and renders every mode, headless on the runner's software GPU. The .lua itself needs no build.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  OBS_VERSION: "33.0.1"
+
+jobs:
+  d3d11:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: OBS headers
+        shell: bash
+        run: |
+          git clone -q --depth 1 --branch "$OBS_VERSION" --filter=blob:none --sparse https://github.com/obsproject/obs-studio.git deps/obs-studio
+          git -C deps/obs-studio sparse-checkout set libobs
+          git clone -q --depth 1 --branch v0.8.2 https://github.com/simd-everywhere/simde.git deps/simde
+          mkdir -p deps/generated
+          printf '#pragma once\n#define OBS_DATA_PATH "../../data"\n#define OBS_PLUGIN_PATH "../../obs-plugins/64bit"\n#define OBS_PLUGIN_DESTINATION "obs-plugins/64bit"\n#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n#define OBS_INSTALL_PREFIX ""\n' > deps/generated/obsconfig.h
+
+      - name: OBS for Windows
+        shell: pwsh
+        run: |
+          $v = $env:OBS_VERSION
+          curl.exe -sSfL -o obs.zip "https://github.com/obsproject/obs-studio/releases/download/$v/OBS-Studio-$v-Windows-x64.zip"
+          Expand-Archive obs.zip -DestinationPath obs
+          $dll = Get-ChildItem -Recurse obs -Filter obs.dll | Where-Object { $_.Directory.Name -eq "64bit" } | Select-Object -First 1
+          if (-not $dll) { throw "obs.dll not found in the OBS zip" }
+          "OBS_ROOT=$($dll.Directory.Parent.Parent.FullName)" | Out-File -Append $env:GITHUB_ENV
+          "OBS_BIN=$($dll.Directory.FullName)" | Out-File -Append $env:GITHUB_ENV
+          tools/make-obs-lib.ps1 -Dll $dll.FullName -Out deps\obs.lib
+
+      - name: Build effect_check (MSVC)
+        shell: pwsh
+        run: |
+          cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Ideps\obs-studio\libobs /Ideps\generated /Ideps\simde `
+            tools\effect_check.c deps\obs.lib /Fe:effect_check.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile + render every mode under D3D11
+        shell: pwsh
+        run: |
+          Copy-Item effect_check.exe $env:OBS_BIN\
+          Push-Location $env:OBS_BIN
+          .\effect_check.exe "$env:GITHUB_WORKSPACE\mirror-filter.lua" "$env:GITHUB_WORKSPACE\out"
+          $code = $LASTEXITCODE
+          Pop-Location
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frames-windows
+          path: out/*.ppm
