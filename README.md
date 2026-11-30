@@ -13,13 +13,22 @@ on its own without keyframing anything.
 1. Download `mirror-filter.lua` and keep it somewhere permanent — e.g. `%APPDATA%\obs-studio\scripts\`
    on Windows or `~/Library/Application Support/obs-studio/scripts/` on macOS. OBS loads the script
    from that path on every launch, so a file left in Downloads or a temp folder will silently stop
-   working once it is cleaned up.
+   working once it is cleaned up. On Windows, in PowerShell:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:APPDATA\obs-studio\scripts" | Out-Null
+   gh release download -R om-i-god/obs-mirror-effect-filter-plugin -p mirror-filter.lua -D "$env:APPDATA\obs-studio\scripts" --clobber
+   ```
 2. In OBS: **Tools → Scripts → `+`** and select the file.
 3. Right-click any source → **Filters → `+` → Mirror**.
 
 Works on Windows (Direct3D) and macOS (OpenGL). Requires an OBS build with Lua scripting enabled
 (the official builds have it). Nothing runs in the background — OBS loads the script and registers
 the filter type on every launch.
+
+Every push compiles the shader in the real OBS for Windows under Direct3D 11 on GitHub Actions and
+renders every mode over a test pattern (`tools/effect_check.c`, which also builds against OBS.app on
+macOS).
 
 ## Controls
 
