@@ -109,10 +109,11 @@ static void set_i(gs_effect_t *e, const char *n, int v)
 	gs_effect_set_int(p, v);
 }
 
+static int draw(gs_effect_t *e, gs_texture_t *tex, const char *name, const char *out, uint8_t *px);
+
 /* renders one look into px (W*H*4 RGBA); writes out/<name>.ppm */
 static int render(gs_effect_t *e, gs_texture_t *tex, const struct look *l, const char *out, uint8_t *px)
 {
-	int ok = 0;
 	set_i(e, "mode", l->mode);
 	set_f(e, "pivot_x", 0.5f);
 	set_f(e, "pivot_y", 0.5f);
@@ -137,7 +138,13 @@ static int render(gs_effect_t *e, gs_texture_t *tex, const struct look *l, const
 	vec4_set(&seam, 1, 1, 1, 1);
 	gs_effect_set_vec4(gs_effect_get_param_by_name(e, "seam_color"), &seam);
 	gs_effect_set_texture(gs_effect_get_param_by_name(e, "image"), tex);
+	return draw(e, tex, l->name, out, px);
+}
 
+/* draws tex through e's Draw technique into px (W*H*4 RGBA); writes out/<name>.ppm */
+static int draw(gs_effect_t *e, gs_texture_t *tex, const char *name, const char *out, uint8_t *px)
+{
+	int ok = 0;
 	gs_texrender_t *tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	gs_stagesurf_t *stage = gs_stagesurface_create(W, H, GS_RGBA);
 	if (gs_texrender_begin(tr, W, H)) {
@@ -148,6 +155,7 @@ static int render(gs_effect_t *e, gs_texture_t *tex, const struct look *l, const
 		gs_blend_state_push();
 		gs_reset_blend_state();
 		gs_enable_blending(false);
+		gs_set_cull_mode(GS_NEITHER);
 		while (gs_effect_loop(e, "Draw"))
 			gs_draw_sprite(tex, 0, W, H);
 		gs_blend_state_pop();
@@ -167,7 +175,7 @@ static int render(gs_effect_t *e, gs_texture_t *tex, const struct look *l, const
 	if (!ok)
 		return 0;
 	char path[1200];
-	snprintf(path, sizeof(path), "%s/%s.ppm", out, l->name);
+	snprintf(path, sizeof(path), "%s/%s.ppm", out, name);
 	FILE *f = fopen(path, "wb");
 	if (f) {
 		fprintf(f, "P6\n%d %d\n255\n", W, H);
@@ -295,6 +303,14 @@ int main(int argc, char **argv)
 	}
 	const uint8_t *planes[1] = {pat};
 	gs_texture_t *tex = gs_texture_create(W, H, GS_RGBA, 1, planes, 0);
+
+	/* control: the test pattern through OBS's own default effect, to tell a harness fault from a shader fault */
+	gs_effect_t *base = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_effect_set_texture(gs_effect_get_param_by_name(base, "image"), tex);
+	CHECK(draw(base, tex, "control-default-effect", out, px) && variety(px) >= 8 && at(px, W / 2, H / 2)[3] == 255,
+	      "control: the test pattern draws through OBS's default effect");
+	printf("control centre pixel %d %d %d %d\n", at(px, W / 2, H / 2)[0], at(px, W / 2, H / 2)[1], at(px, W / 2, H / 2)[2],
+	       at(px, W / 2, H / 2)[3]);
 
 	for (size_t i = 0; i < sizeof(looks) / sizeof(looks[0]); i++) {
 		const struct look *l = &looks[i];
